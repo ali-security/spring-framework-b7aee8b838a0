@@ -16,8 +16,10 @@
 
 package org.springframework.web.server.adapter;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 import java.util.function.Function;
@@ -45,6 +47,7 @@ import org.springframework.web.testfixture.http.server.reactive.MockServerHttpRe
 
 import static java.time.Duration.ofMillis;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatNoException;
 
 /**
  * Unit tests for {@link WebHttpHandlerBuilder}.
@@ -153,6 +156,34 @@ public class WebHttpHandlerBuilderTests {
 		Function<String, Long> headerValue = name -> Long.valueOf(response.getHeaders().getFirst(name));
 		assertThat(headerValue.apply("decoratorA")).isLessThan(headerValue.apply("decoratorB"));
 		assertThat(headerValue.apply("decoratorC")).isLessThan(headerValue.apply("decoratorB"));
+	}
+
+	@Test  // gh-33143
+	void disconnectedClientErrorIsNotAffectedByDefaultLocale() {
+		Locale defaultLocale = Locale.getDefault();
+		try {
+			// In the Turkish locale 'I' lowercases to the dotless 'ı', so an
+			// upper case "BROKEN PIPE" message used to no longer be recognized
+			// as a disconnected client error and was propagated to the server.
+			Locale.setDefault(new Locale("tr", "TR"));
+
+			assertDisconnectedClientErrorHandled("BROKEN PIPE");
+			assertDisconnectedClientErrorHandled("CONNECTION RESET BY PEER");
+		}
+		finally {
+			Locale.setDefault(defaultLocale);
+		}
+	}
+
+	private static void assertDisconnectedClientErrorHandled(String message) {
+		HttpHandler httpHandler = WebHttpHandlerBuilder
+				.webHandler(exchange -> exchange.getResponse().setComplete()
+						.then(Mono.error(new IOException(message))))
+				.build();
+
+		MockServerHttpRequest request = MockServerHttpRequest.get("/").build();
+		MockServerHttpResponse response = new MockServerHttpResponse();
+		assertThatNoException().isThrownBy(() -> httpHandler.handle(request, response).block(ofMillis(5000)));
 	}
 
 	private static Mono<Void> writeToResponse(ServerWebExchange exchange, String value) {
